@@ -4,8 +4,13 @@ import os
 import uuid
 import base64
 import requests
+import boto3
 
 from pydantic import BaseModel
+
+
+
+from prompts import LYRICS_GENERATOR_PROMPT, PROMPT_GENERATOR_PROMPT
 
 
 app = modal.App("music-generator")
@@ -96,6 +101,110 @@ class MusicGenServer:
         )
         self.image_pipe.to("cuda")
 
+    def prompt_qwen(self, question: str):
+        # prompt = "Give me a short introduction to large language model."
+        messages = [
+            
+            {"role": "user", "content": question}
+        ]
+        text = self.tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True
+        )
+        model_inputs = self.tokenizer([text], return_tensors="pt").to(self.llm_model.device)
+
+        generated_ids = self.llm_model.generate(
+            model_inputs.input_ids,
+            max_new_tokens=512
+        )
+        generated_ids = [
+            output_ids[len(input_ids):] for input_ids, output_ids in zip(model_inputs.input_ids, generated_ids)
+        ]
+
+        response = self.tokenizer.batch_decode(generated_ids, skip_special_tokens=True)[0]
+        return response
+
+    def generate_prompt(self, description: str):
+        # Insert description into a template
+        full_prompt = PROMPT_GENERATOR_PROMPT.format(user_prompt=description)
+        
+        # Run LLM inferene and return that
+        return self.prompt_qwen(full_prompt)
+    
+    def generate_lyrics(self, description: str):
+        # Insert description into a template
+        full_prompt = LYRICS_GENERATOR_PROMPT.format(description=description)
+        
+        # Run LLM inferene and return that
+        return self.prompt_qwen(full_prompt)
+    
+    def generate_categories(self, description: str) -> List[str]:
+        prompt = f"Based on the following music description, list 3-5 relevant genres or categories as a comma-seperated list. For example: Pop, Electronic, Sad, 80s. Description: `{description}`"
+
+        response_text = self.prompt_qwen(prompt)
+        categories = [cat.strip() for cat in response_text.split(",") if cat.strip()]
+        return categories
+
+    def generate_and_upload_to_s3(
+            self,
+            prompt: str,
+            lyrics: str,
+            instrumental: bool,
+            audio_duration: float,
+            infer_step: int,
+            guidance_scale: float,
+            seed: int,
+            description_for_categorization: str
+    ) -> GenerateMusicResponseS3:
+        final_lyrics = "[instrumental]" if instrumental else lyrics
+        print(f"Generate lyrics: \n{final_lyrics}")
+        print(f"Prompt: \n{prompt}")
+
+        s3_client = boto3.client("s3")
+        bucket_name = os.environ["S3_BUCKET_NAME"]
+
+        output_dir="/tmp/outputs"
+        os.makedirs(output_dir)
+        output_path= os.path.join(output_dir, f"{uuid.uuid4()}.wav")
+
+        self.music_model(
+            prompt=prompt,
+            lyrics=final_lyrics,
+            audio_duration=audio_duration,
+            infer_step=infer_step,
+            guidance_scale=guidance_scale,
+            save_path=output_path,
+            manual_seeds=str(seed)
+        )
+
+        audio_s3_key = f"{uuid.uuid4()}.wav"
+        s3_client.upload_file(output_path, bucket_name, audio_s3_key)
+        os.remove(output_path)
+
+        #Thumbnail generation
+        thumbnail_prompt = f"{prompt},album cover art"
+        image = self.image_pipe(prompt=thumbnail_prompt, num_inference_steps=2, guidance_scale=0.0).images[0]
+        
+        image_output_path= os.path.join(output_dir, f"{uuid.uuid4()}.png")
+        image.save(image_output_path)
+
+        image_s3_key = f"{uuid.uuid4()}.png"
+        s3_client.upload_file(image_output_path, bucket_name, image_s3_key)
+        os.remove(image_output_path)
+
+
+
+        # Category generation
+        categories = self.generate_categories(description_for_categorization)
+
+        return GenerateMusicResponseS3(
+            s3_key=audio_s3_key,
+            cover_image_s3_key=image_s3_key,
+            categories=categories
+        )
+
+
     @modal.fastapi_endpoint(method="POST")
     def generate(self) -> GenerateMusicResponse:
         output_dir="/tmp/outputs"
@@ -123,54 +232,71 @@ class MusicGenServer:
     @modal.fastapi_endpoint(method="POST")
     def generate_from_description(self, request: GenerateFromDescriptionResquest) -> GenerateMusicResponseS3:
         # Generate a prompt
-        # Generate lyrics
-        pass
+        prompt = self.generate_prompt(request.full_described_song)
+
+        # Generating lyrics
+        lyrics = ""
+        if not request.instrumental:
+            lyrics = self.generate_lyrics(request.full_described_song)
+        return self.generate_and_upload_to_s3(prompt=prompt, lyrics=lyrics, description_for_categorization=request.full_described_song, **request.model_dump(exclude=("full_described_song")))
+        
+
 
     @modal.fastapi_endpoint(method="POST")
     def generate_with_lyrics(self, request: GenerateWithCustomLyricsRequest) -> GenerateMusicResponseS3:
-        pass
+        return self.generate_and_upload_to_s3(prompt=request.prompt, lyrics=request.lyrics, description_for_categorization=request.prompt, **request.model_dump())
 
     @modal.fastapi_endpoint(method="POST")
     def generate_with_described_lyrics(self, request: GenerateWithDescribedLyricsRequest) -> GenerateMusicResponseS3:
-        pass
+        # Generating lyrics
+        lyrics = ""
+        if not request.instrumental:
+            lyrics = self.generate_lyrics(request.described_lyrics)
+        return self.generate_and_upload_to_s3(prompt=request.prompt, lyrics=lyrics, description_for_categorization=request.prompt, **request.model_dump(exclude=("described_lyrics")))
 
 
-    
-    
 @app.local_entrypoint()
 def main():
     print("Starting music generation process...")
     
     # function_test.remote()
     server = MusicGenServer()
-    endpoint_url = server.generate.get_web_url()
+    endpoint_url = server.generate_from_description.get_web_url()
     
     print(f"Making request to: {endpoint_url}")
     print("This may take several minutes for music generation...")
 
+    request_data = GenerateFromDescriptionResquest(
+        full_described_song="Acoustic Ballad",
+        guidance_scale=7.5
+    )
+
+
     try:
+        payload = request_data.model_dump()
         # Add timeout to prevent hanging
-        response = requests.post(endpoint_url, timeout=300)  # 5 minute timeout
+        response = requests.post(endpoint_url, timeout=300, json=payload)  # 5 minute timeout
         print(f"Response status: {response.status_code}")
         
         if response.status_code == 200:
             print("Music generation completed successfully!")
             print("Processing response...")
             
-            result = GenerateMusicResponse(**response.json())
+            result = GenerateMusicResponseS3(**response.json())
             print("Response parsed successfully")
             
             print("Decoding audio data...")
-            audio_bytes = base64.b64decode(result.audio_data)
+            # audio_bytes = base64.b64decode(result.audio_data)
             
-            output_filename = "generated.wav"
-            print(f"Saving audio to: {output_filename}")
-            with open(output_filename, "wb") as f:
-                f.write(audio_bytes)
+            # output_filename = "generated.wav"
+            # print(f"Saving audio to: {output_filename}")
+            # with open(output_filename, "wb") as f:
+            #     f.write(audio_bytes)
             
-            print(f"✅ Audio saved successfully to: {output_filename}")
-            print(f"📁 File size: {len(audio_bytes)} bytes")
+            # print(f"✅ Audio saved successfully to: {output_filename}")
+            # print(f"📁 File size: {len(audio_bytes)} bytes")
             print("🎵 Music generation process completed!")
+            print(f"Success: {result.s3_key}, {result.cover_image_s3_key}, {result.categories}")
         else:
             print(f"❌ Error: HTTP {response.status_code}")
             print(f"Response: {response.text}")
