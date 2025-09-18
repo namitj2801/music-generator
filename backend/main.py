@@ -205,7 +205,7 @@ class MusicGenServer:
         )
 
 
-    @modal.fastapi_endpoint(method="POST")
+    @modal.fastapi_endpoint(method="POST",requires_proxy_auth=True)
     def generate(self) -> GenerateMusicResponse:
         output_dir="/tmp/outputs"
         os.makedirs(output_dir)
@@ -229,7 +229,7 @@ class MusicGenServer:
 
         return GenerateMusicResponse(audio_data=audio_b64)
 
-    @modal.fastapi_endpoint(method="POST")
+    @modal.fastapi_endpoint(method="POST",requires_proxy_auth=True)
     def generate_from_description(self, request: GenerateFromDescriptionResquest) -> GenerateMusicResponseS3:
         # Generate a prompt
         prompt = self.generate_prompt(request.full_described_song)
@@ -242,17 +242,17 @@ class MusicGenServer:
         
 
 
-    @modal.fastapi_endpoint(method="POST")
+    @modal.fastapi_endpoint(method="POST",requires_proxy_auth=True)
     def generate_with_lyrics(self, request: GenerateWithCustomLyricsRequest) -> GenerateMusicResponseS3:
-        return self.generate_and_upload_to_s3(prompt=request.prompt, lyrics=request.lyrics, description_for_categorization=request.prompt, **request.model_dump())
+        return self.generate_and_upload_to_s3(prompt=request.prompt, lyrics=request.lyrics, description_for_categorization=request.prompt, **request.model_dump(exclude=("prompt", "lyrics")))
 
-    @modal.fastapi_endpoint(method="POST")
+    @modal.fastapi_endpoint(method="POST",requires_proxy_auth=True)
     def generate_with_described_lyrics(self, request: GenerateWithDescribedLyricsRequest) -> GenerateMusicResponseS3:
         # Generating lyrics
         lyrics = ""
         if not request.instrumental:
             lyrics = self.generate_lyrics(request.described_lyrics)
-        return self.generate_and_upload_to_s3(prompt=request.prompt, lyrics=lyrics, description_for_categorization=request.prompt, **request.model_dump(exclude=("described_lyrics")))
+        return self.generate_and_upload_to_s3(prompt=request.prompt, lyrics=lyrics, description_for_categorization=request.prompt, **request.model_dump(exclude=("described_lyrics","prompt")))
 
 
 @app.local_entrypoint()
@@ -261,21 +261,85 @@ def main():
     
     # function_test.remote()
     server = MusicGenServer()
-    endpoint_url = server.generate_from_description.get_web_url()
+    endpoint_url = server.generate_with_lyrics.get_web_url()
     
     print(f"Making request to: {endpoint_url}")
     print("This may take several minutes for music generation...")
 
-    request_data = GenerateFromDescriptionResquest(
-        full_described_song="Acoustic Ballad",
-        guidance_scale=7.5
+    # request_data = GenerateFromDescriptionResquest(
+    #     full_described_song="A heartfelt song that blends emotional lyrics with a soothing melody, capturing feelings of longing and hope for a brighter tomorrow.",
+    #     guidance_scale=15
+    # )
+
+    request_data = GenerateWithCustomLyricsRequest(
+        prompt="Trap, hip-hop ",
+        lyrics="""[Intro]
+        Softly rising sun, paints the sky anew,
+        Hopeful whispers fill the morning dew.
+        Dreams of a brighter day, they gently call,
+        In this moment, all feels well, it all feels real.
+
+        [Verse 1]
+        Stars fade into memory, as dawn breaks the night,
+        Memories of yesterday, they're now a distant light.
+        Longing for a future where shadows take flight,
+        Heart yearns for a new day, a brand new sight.
+
+        [Chorus]
+        In the warmth of hope, our hearts begin to sing,
+        Melodies of tomorrow, echoing through the spring.
+        Let love's sweet harmony, guide us to the light,
+        In the symphony of dreams, we'll find our guiding light.
+
+        [Verse 2]
+        Echoes of laughter mix with morning's gentle breeze,
+        Childlike wonder in every breath we seize.
+        As dawn unveils its beauty, fears slowly ease,
+        In this peaceful awakening, hope is what we seize.
+
+        [Chorus]
+        In the warmth of hope, our hearts begin to sing,
+        Melodies of tomorrow, echoing through the spring.
+        Let love's sweet harmony, guide us to the light,
+        In the symphony of dreams, we'll find our guiding light.
+
+        [Bridge]
+        Sunlight dances on the horizon, painting the sky,
+        In this moment, all seems right, in this new beginning.
+        With each step forward, fears start to subside,
+        In this hopeful journey, we'll find our way.
+
+        [Verse 3]
+        As the world awakens, we carry the dawn,
+        With each breath, we breathe life, and let it resound.
+        Together, we build a future, where love and kindness reign,
+        In this symphony of hope, we'll find our shared refrain.
+
+        [Chorus]
+        In the warmth of hope, our hearts begin to sing,
+        Melodies of tomorrow, echoing through the spring.
+        Let love's sweet harmony, guide us to the light,
+        In the symphony of dreams, we'll find our guiding light.
+
+        [Outro]
+        As the sun sets, painting the sky with hues of gold,
+        We hold onto hope, for brighter days unfold.
+        In this song of tomorrow, let our hearts unfold,
+        For in the symphony of dreams, we'll find our guiding light.""",
+        guidance_scale=15
     )
 
+    # Modal-Key: wk-zzMieXdof2vthfwCqt4WOc
+    # Modal-Secret: ws-EsjJqktsUCZiabfR6yulD2
+    header = {
+        "Modal-Key": "wk-zzMieXdof2vthfwCqt4WOc",
+        "Modal-Secret": "ws-EsjJqktsUCZiabfR6yulD2",
+    }
 
     try:
         payload = request_data.model_dump()
         # Add timeout to prevent hanging
-        response = requests.post(endpoint_url, timeout=300, json=payload)  # 5 minute timeout
+        response = requests.post(endpoint_url, timeout=300, json=payload, headers=header)  # 5 minute timeout
         print(f"Response status: {response.status_code}")
         
         if response.status_code == 200:
