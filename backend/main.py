@@ -70,7 +70,7 @@ class GenerateMusicResponse(BaseModel):
 class MusicGenServer:
     @modal.enter()
     def load_model(self):
-        from acestep.pipeline_ace_step import ACEStepPipeline 
+        from acestep.pipeline_ace_step import ACEStepPipeline  # type: ignore
         from transformers import AutoModelForCausalLM, AutoTokenizer  
         from diffusers import AutoPipelineForText2Image  
         import torch          
