@@ -329,17 +329,10 @@ def main():
         guidance_scale=15
     )
 
-    # Modal-Key: wk-zzMieXdof2vthfwCqt4WOc
-    # Modal-Secret: ws-EsjJqktsUCZiabfR6yulD2
-    header = {
-        "Modal-Key": "wk-zzMieXdof2vthfwCqt4WOc",
-        "Modal-Secret": "ws-EsjJqktsUCZiabfR6yulD2",
-    }
-
     try:
         payload = request_data.model_dump()
         # Add timeout to prevent hanging
-        response = requests.post(endpoint_url, timeout=300, json=payload, headers=header)  # 5 minute timeout
+        response = requests.post(endpoint_url, timeout=300, json=payload)  # 5 minute timeout
         print(f"Response status: {response.status_code}")
         
         if response.status_code == 200:
